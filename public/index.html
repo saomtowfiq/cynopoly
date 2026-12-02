@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CYNOPOLY</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+    <!-- Lobby / Home Screen -->
+    <div id="game" class="lobby-wrapper">
+        <div class="lobby-card">
+            <div class="logo-badge">🎲 BOARD EDITION</div>
+            <h1 class="game-title">CYNOPOLY</h1>
+            <p class="subtitle">Real-time Multiplayer Property Trading</p>
+
+            <div class="input-group">
+                <label for="name">Your Nickname</label>
+                <input id="name" type="text" placeholder="Enter your name..." maxlength="18" />
+            </div>
+
+            <button class="btn btn-primary btn-full" onclick="createRoom()">✨ Create New Room</button>
+
+            <div class="divider"><span>OR JOIN EXISTING</span></div>
+
+            <div class="join-row">
+                <input id="roomCode" type="text" placeholder="8-CHAR CODE" maxlength="8" />
+                <button class="btn btn-secondary" onclick="joinRoom()">🚪 Join</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Active Game Layout (Fits 100% Viewport Height) -->
+    <div id="gameLayout" class="app-layout">
+        <main class="board-stage">
+            <div id="board"></div>
+        </main>
+
+        <aside class="sidebar">
+            <section id="playerPanel" class="panel-card"></section>
+            <section id="propertyPanel" class="panel-card"></section>
+        </aside>
+    </div>
+
+    <!-- Trade & Auction Modals -->
+    <div id="tradeModal"></div>
+    <div id="auctionModal"></div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="game.js"></script>
+</body>
+</html>
