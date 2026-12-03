@@ -11,7 +11,23 @@ const io = new Server(server);
 app.use(express.static("public"));
 
 const rooms = {};
+const disconnectTimers = new Map(); // Stores Timeout objects outside `rooms`
 const auctionTimers = {};
+
+function clearDisconnectTimer(roomCode, player) {
+    if (!player) return;
+    const keys = [
+        player.token ? `${roomCode}:${player.token}` : null,
+        player.id ? `${roomCode}:${player.id}` : null
+    ].filter(Boolean);
+
+    for (const key of keys) {
+        if (disconnectTimers.has(key)) {
+            clearTimeout(disconnectTimers.get(key));
+            disconnectTimers.delete(key);
+        }
+    }
+}
 
 const board = [
     { id: 0, name: "GO", type: "go" },
@@ -120,15 +136,12 @@ function generateRoomCode() {
     return code;
 }
 
-function rebindPlayerSocket(room, player, newSocketId) {
+function rebindPlayerSocket(room, roomCode, player, newSocketId) {
     const oldSocketId = player.id;
+    clearDisconnectTimer(roomCode, player);
+
     player.id = newSocketId;
     player.disconnected = false;
-
-    if (player.disconnectTimer) {
-        clearTimeout(player.disconnectTimer);
-        player.disconnectTimer = null;
-    }
 
     if (oldSocketId === newSocketId) return;
 
@@ -183,15 +196,26 @@ function resolveTileLanding(room, currentPlayer, diceTotal, baseMessage) {
     if (tile.type === "bonus") {
         const events = [
             { text: "💰 Found cash! +$200", action: () => { currentPlayer.money += 200; } },
-            { text: "🔧 Paid repairs! -$100", action: () => { currentPlayer.money -= 100; } },
+            {
+                text: "🔧 Paid repairs! -$100",
+                action: () => {
+                    currentPlayer.money -= 100;
+                    room.vacationJackpot = (room.vacationJackpot || 0) + 100;
+                }
+            },
             { text: "🏦 Tax refund! +$150", action: () => { currentPlayer.money += 150; } },
-            { text: "🚓 Speeding fine! -$50", action: () => { currentPlayer.money -= 50; } },
+            {
+                text: "🚓 Speeding fine! -$50",
+                action: () => {
+                    currentPlayer.money -= 50;
+                    room.vacationJackpot = (room.vacationJackpot || 0) + 50;
+                }
+            },
             { text: "🎁 Advance to GO! Collect $200", action: () => { currentPlayer.position = 0; currentPlayer.money += 200; } },
             {
-    text: "🎟️ Get Out of Jail Free Card! Keep until needed",
-    action: () => { currentPlayer.jailCards = (currentPlayer.jailCards || 0) + 1; }
-}
-            
+                text: "🎟️ Get Out of Jail Free Card! Keep until needed",
+                action: () => { currentPlayer.jailCards = (currentPlayer.jailCards || 0) + 1; }
+            }
         ];
 
         const randomEvent = events[Math.floor(Math.random() * events.length)];
@@ -201,7 +225,18 @@ function resolveTileLanding(room, currentPlayer, diceTotal, baseMessage) {
     else if (tile.type === "tax") {
         const taxAmount = tile.amount || 100;
         currentPlayer.money -= taxAmount;
-        message += ` → Paid $${taxAmount} Tax`;
+        room.vacationJackpot = (room.vacationJackpot || 0) + taxAmount;
+        message += ` → Paid $${taxAmount} Tax (Vacation Jackpot: $${room.vacationJackpot})`;
+    }
+    else if (tile.id === 20) {
+        const pot = room.vacationJackpot || 0;
+        if (pot > 0) {
+            currentPlayer.money += pot;
+            room.vacationJackpot = 0;
+            message += ` → 🏖️ Won the $${pot} Vacation Jackpot!`;
+        } else {
+            message += ` → 🏖️ Relaxing on Vacation (Jackpot: $0)`;
+        }
     }
     else if (tile.type === "gotojail") {
         currentPlayer.position = 10;
@@ -298,6 +333,7 @@ function startAuction(room, roomCode, tileId) {
     scheduleAuctionClose(roomCode);
     return true;
 }
+
 io.on("connection", (socket) => {
 
     socket.on("createRoom", (payload) => {
@@ -309,6 +345,8 @@ io.on("connection", (socket) => {
         rooms[roomCode] = {
             host: socket.id,
             started: false,
+            startingMoney: 1500,
+            vacationJackpot: 0,
             currentTurn: 0,
             hasRolled: false,
             doublesCount: 0,
@@ -353,7 +391,7 @@ io.on("connection", (socket) => {
         // Reconnect by browser token if they already have a seat
         const existingByToken = room.players.find(p => p.token && p.token === token);
         if (existingByToken) {
-            rebindPlayerSocket(room, existingByToken, socket.id);
+            rebindPlayerSocket(room, cleanCode, existingByToken, socket.id);
             socket.join(cleanCode);
             socket.emit("roomJoined", { roomCode: cleanCode, playerToken: token });
             if (room.started) {
@@ -371,7 +409,7 @@ io.on("connection", (socket) => {
             );
             if (existingPlayer) {
                 existingPlayer.token = token;
-                rebindPlayerSocket(room, existingPlayer, socket.id);
+                rebindPlayerSocket(room, cleanCode, existingPlayer, socket.id);
                 socket.join(cleanCode);
                 socket.emit("roomJoined", { roomCode: cleanCode, playerToken: token });
                 addLog(room, `🔄 ${existingPlayer.name} reconnected!`);
@@ -391,7 +429,7 @@ io.on("connection", (socket) => {
             id: socket.id,
             token,
             name: cleanName,
-            money: 1500,
+            money: room.startingMoney || 1500,
             position: 0,
             inJail: false,
             jailTurns: 0,
@@ -418,7 +456,7 @@ io.on("connection", (socket) => {
             return;
         }
 
-        rebindPlayerSocket(room, player, socket.id);
+        rebindPlayerSocket(room, cleanCode, player, socket.id);
         socket.join(cleanCode);
         socket.emit("roomJoined", { roomCode: cleanCode, playerToken });
 
@@ -438,6 +476,8 @@ io.on("connection", (socket) => {
         socket.leave(cleanCode);
 
         if (!room.started) {
+            const leavingPlayer = room.players.find(p => p.id === socket.id);
+            clearDisconnectTimer(cleanCode, leavingPlayer);
             room.players = room.players.filter(p => p.id !== socket.id);
             if (room.players.length === 0) {
                 delete rooms[cleanCode];
@@ -449,9 +489,26 @@ io.on("connection", (socket) => {
             }
         }
     });
+
+    socket.on("setStartingMoney", ({ roomCode, amount }) => {
+        const room = rooms[roomCode];
+        if (!room || room.started || room.host !== socket.id) return;
+
+        const cleanAmount = Math.max(100, Math.min(50000, Math.floor(Number(amount) || 1500)));
+        room.startingMoney = cleanAmount;
+
+        room.players.forEach(player => {
+            player.money = cleanAmount;
+        });
+
+        io.to(roomCode).emit("roomUpdate", room);
+    });
+
     socket.on("startGame", (roomCode) => {
         const room = rooms[roomCode];
         if (!room || room.host !== socket.id) return;
+
+        const startCash = room.startingMoney || 1500;
 
         room.started = true;
         room.currentTurn = 0;
@@ -459,12 +516,13 @@ io.on("connection", (socket) => {
         room.doublesCount = 0;
         room.rollId = 0;
         room.lastDice = [0, 0];
+        room.vacationJackpot = 0;
         room.logs = [];
-        addLog(room, "🎮 Game started! Roll the dice.");
+        addLog(room, `🎮 Game started ($${startCash} starting cash)! Roll the dice.`);
 
         room.players.forEach(player => {
             player.position = 0;
-            player.money = 1500;
+            player.money = startCash;
             player.inJail = false;
             player.jailTurns = 0;
         });
@@ -491,23 +549,23 @@ io.on("connection", (socket) => {
     });
 
     socket.on("useJailCard", (roomCode) => {
-     const room = rooms[roomCode];
-     if (!room || !room.started) return;
+        const room = rooms[roomCode];
+        if (!room || !room.started) return;
 
-     const currentPlayer = room.players[room.currentTurn];
-     if (!currentPlayer || currentPlayer.id !== socket.id) return;
-     if (!currentPlayer.inJail || room.hasRolled) return;
-     if (!currentPlayer.jailCards || currentPlayer.jailCards <= 0) return;
+        const currentPlayer = room.players[room.currentTurn];
+        if (!currentPlayer || currentPlayer.id !== socket.id) return;
+        if (!currentPlayer.inJail || room.hasRolled) return;
+        if (!currentPlayer.jailCards || currentPlayer.jailCards <= 0) return;
 
-     currentPlayer.jailCards -= 1;
-     currentPlayer.inJail = false;
-     currentPlayer.jailTurns = 0;
+        currentPlayer.jailCards -= 1;
+        currentPlayer.inJail = false;
+        currentPlayer.jailTurns = 0;
 
-     addLog(room, `🎟️ ${currentPlayer.name} used a Get Out of Jail Free card and is now free to roll!`);
-     io.to(roomCode).emit("gameState", room);
- });
+        addLog(room, `🎟️ ${currentPlayer.name} used a Get Out of Jail Free card and is now free to roll!`);
+        io.to(roomCode).emit("gameState", room);
+    });
 
-socket.on("rollDice", (roomCode) => {
+    socket.on("rollDice", (roomCode) => {
         const room = rooms[roomCode];
         if (!room || !room.started) return;
 
@@ -591,10 +649,14 @@ socket.on("rollDice", (roomCode) => {
             }
 
             const oldPos = currentPlayer.position;
-            currentPlayer.position = (oldPos + total) % 40;
+            const rawPos = oldPos + total;
+            currentPlayer.position = rawPos % 40;
 
             let message = `🎲 ${currentPlayer.name} rolled ${d1}+${d2}=${total}${isDoubles ? " (DOUBLES! Roll again)" : ""}`;
-            if (oldPos + total >= 40) {
+            if (rawPos === 40) {
+                currentPlayer.money += 400;
+                message += ` & landed directly on GO (+$400)!`;
+            } else if (rawPos > 40) {
                 currentPlayer.money += 200;
                 message += ` & passed GO (+$200)`;
             }
@@ -619,21 +681,20 @@ socket.on("rollDice", (roomCode) => {
         if (!room.hasRolled || currentPlayer.money <= 0 || room.pendingTrade || room.pendingAuction) return;
 
         // If player landed on an unowned property and didn't buy it, trigger auction automatically
-       const standingTile = room.board[currentPlayer.position];
-if (!room.auctionResolved && standingTile && standingTile.type === "property" && !standingTile.owner && !currentPlayer.inJail) {
-    if (startAuction(room, roomCode, standingTile.id)) {
-        io.to(roomCode).emit("gameState", room);
-        return;
-    }
-}
+        const standingTile = room.board[currentPlayer.position];
+        if (!room.auctionResolved && standingTile && standingTile.type === "property" && !standingTile.owner && !currentPlayer.inJail) {
+            if (startAuction(room, roomCode, standingTile.id)) {
+                io.to(roomCode).emit("gameState", room);
+                return;
+            }
+        }
 
-       room.hasRolled = false;
+        room.hasRolled = false;
         room.doublesCount = 0;
         room.pendingTrade = null;
         room.pendingAuction = null;
-        room.auctionResolved = false; // <-- Reset for the next player's turn!
+        room.auctionResolved = false; // Reset for the next player's turn
         room.currentTurn = (room.currentTurn + 1) % room.players.length;
-
 
         const nextPlayer = room.players[room.currentTurn];
         addLog(
@@ -646,7 +707,7 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
         io.to(roomCode).emit("gameState", room);
     });
 
- socket.on("declareBankruptcy", (roomCode) => {
+    socket.on("declareBankruptcy", (roomCode) => {
         const room = rooms[roomCode];
         if (!room || !room.started) return;
 
@@ -657,10 +718,7 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
         const targetId = targetPlayer.id;
         const targetName = targetPlayer.name;
 
-        if (targetPlayer.disconnectTimer) {
-            clearTimeout(targetPlayer.disconnectTimer);
-            targetPlayer.disconnectTimer = null;
-        }
+        clearDisconnectTimer(roomCode, targetPlayer);
 
         // Cancel any pending trade involving this player
         if (room.pendingTrade && (room.pendingTrade.fromId === targetId || room.pendingTrade.toId === targetId)) {
@@ -714,6 +772,7 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
 
         io.to(roomCode).emit("gameState", room);
     });
+
     socket.on("buyProperty", ({ roomCode, tileId }) => {
         const room = rooms[roomCode];
         if (!room || !room.started) return;
@@ -855,14 +914,14 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
             resolveTileLanding(room, player, total, `🛠️ [DEV] ${player.name} forced roll ${d1}+${d2}=${total}`);
         }
         else if (cmd === "jailCard") {
-         player.jailCards = (player.jailCards || 0) + (Number(arg1) || 1);
-         addLog(room, `🛠️ [DEV] ${player.name} received a Get Out of Jail Free card`);
-     }
+            player.jailCards = (player.jailCards || 0) + (Number(arg1) || 1);
+            addLog(room, `🛠️ [DEV] ${player.name} received a Get Out of Jail Free card`);
+        }
 
         io.to(roomCode).emit("gameState", room);
     });
 
-   // --- P2P TRADING ---
+    // --- P2P TRADING ---
     const hasColorSetBuildings = (board, tile) => {
         if (!tile || !tile.color) return false;
         return board.some(b => b.color === tile.color && (b.houses || 0) > 0);
@@ -871,10 +930,10 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
     socket.on("proposeTrade", ({ roomCode, toPlayerId, offerCash, requestCash, offerTileIds, requestTileIds, offerJailCards, requestJailCards }) => {
         const room = rooms[roomCode];
         if (!room || !room.started) return;
+        if (room.pendingTrade || room.pendingAuction) return;
 
         const fromPlayer = room.players[room.currentTurn];
         if (!fromPlayer || fromPlayer.id !== socket.id) return;
-        if (room.pendingTrade) return;
 
         const toPlayer = room.players.find(p => p.id === toPlayerId);
         if (!toPlayer || toPlayer.id === fromPlayer.id) return;
@@ -1031,6 +1090,7 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
         room.pendingTrade = null;
         io.to(roomCode).emit("gameState", room);
     });
+
     // --- PROPERTY AUCTIONS ---
     socket.on("triggerAuction", (roomCode) => {
         const room = rooms[roomCode];
@@ -1045,8 +1105,8 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
         if (!tile || tile.type !== "property" || tile.owner) return;
 
         if (startAuction(room, roomCode, tile.id)) {
-    io.to(roomCode).emit("gameState", room);
-}
+            io.to(roomCode).emit("gameState", room);
+        }
     });
 
     socket.on("placeBid", ({ roomCode, amount }) => {
@@ -1071,9 +1131,8 @@ if (!room.auctionResolved && standingTile && standingTile.type === "property" &&
 
         io.to(roomCode).emit("gameState", room);
     });
-    
-    
-socket.on("disconnect", () => {
+
+    socket.on("disconnect", () => {
         for (const roomCode in rooms) {
             const room = rooms[roomCode];
             const player = room.players.find(p => p.id === socket.id);
@@ -1087,12 +1146,12 @@ socket.on("disconnect", () => {
                 io.to(roomCode).emit("gameState", room);
             }
 
-            if (player.disconnectTimer) {
-                clearTimeout(player.disconnectTimer);
-            }
+            clearDisconnectTimer(roomCode, player);
 
             // 1-minute (60,000 ms) grace period before removing the player
-            player.disconnectTimer = setTimeout(() => {
+            const timerKey = `${roomCode}:${player.token || disconnectedSocketId}`;
+            const timerId = setTimeout(() => {
+                disconnectTimers.delete(timerKey);
                 const r = rooms[roomCode];
                 if (!r) return;
 
@@ -1135,6 +1194,8 @@ socket.on("disconnect", () => {
                     }
                 }
             }, 60000);
+
+            disconnectTimers.set(timerKey, timerId);
         }
     });
 });

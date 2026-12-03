@@ -99,7 +99,7 @@ function checkEventSounds(room) {
         sfx.build();
     } else if (latest.includes("AUCTION") || latest.includes("bid $")) {
         sfx.bid();
-    } else if (latest.includes("bought") || latest.includes("SOLD!") || latest.includes("TRADE COMPLETE") || latest.includes("passed GO") || latest.includes("mortgaged") || latest.includes("unmortgaged")) {
+    } else if (latest.includes("bought") || latest.includes("SOLD!") || latest.includes("TRADE COMPLETE") || latest.includes("passed GO") || latest.includes("+$400") || latest.includes("Vacation Jackpot") || latest.includes("mortgaged") || latest.includes("unmortgaged")) {
         sfx.coin();
     }
 }
@@ -169,6 +169,14 @@ function leaveRoom() {
     location.reload();
 }
 
+function updateStartingMoney(amount) {
+    if (!currentRoom) return;
+    socket.emit("setStartingMoney", {
+        roomCode: currentRoom,
+        amount: Number(amount) || 1500
+    });
+}
+
 function startGame() {
     socket.emit("startGame", currentRoom);
 }
@@ -180,15 +188,43 @@ socket.on("roomJoined", (data) => {
     document.getElementById("game").innerHTML = `<h2>Room ${roomCode}</h2>`;
 });
 socket.on("roomUpdate", (room) => {
+    const startCash = room.startingMoney || 1500;
+    const isHost = room.host === socket.id;
+
     let html = `<h2>Room ${currentRoom}</h2><h3>Players</h3>`;
     room.players.forEach(player => {
-        html += `<div>${player.name} - $${player.money}</div>`;
+        html += `<div>${player.name} - $${startCash}</div>`;
     });
 
-    if (room.host === socket.id) {
-        html += `<br><button onclick="startGame()">Start Game</button> <button onclick="leaveRoom()">🚪 Leave Room</button>`;
+    if (isHost) {
+        html += `
+            <div style="margin:14px 0; padding:12px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:12px; text-align:left;">
+                <label style="display:block; font-size:12px; font-weight:800; color:#475569; margin-bottom:6px; text-transform:uppercase;">
+                    💵 Starting Cash (All Players)
+                </label>
+                <div style="display:flex; gap:6px; margin-bottom:8px;">
+                    ${[1000, 1500, 2000, 3000].map(preset => `
+                        <button type="button" onclick="updateStartingMoney(${preset})"
+                            style="flex:1; padding:6px 4px; font-size:12px; font-weight:700; background:${startCash === preset ? "#2563eb" : "#ffffff"}; color:${startCash === preset ? "#ffffff" : "#0f172a"}; border-color:${startCash === preset ? "#2563eb" : "#cbd5e1"};">
+                            $${preset}
+                        </button>
+                    `).join("")}
+                </div>
+                <input type="number" min="100" max="50000" step="50" value="${startCash}"
+                    onchange="updateStartingMoney(this.value)"
+                    style="padding:8px 10px; font-size:14px; font-weight:700;" />
+            </div>
+            <button onclick="startGame()" class="btn-primary">🚀 Start Game</button>
+            <button onclick="leaveRoom()" style="margin-top:8px;">🚪 Leave Room</button>
+        `;
     } else {
-        html += `<p>Waiting for host to start the game...</p><button onclick="leaveRoom()">🚪 Leave Room</button>`;
+        html += `
+            <div style="margin:12px 0; padding:10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; font-size:13px; color:#1e40af;">
+                💵 Starting Cash: <strong>$${startCash}</strong>
+            </div>
+            <p>Waiting for host to start the game...</p>
+            <button onclick="leaveRoom()">🚪 Leave Room</button>
+        `;
     }
 
     document.getElementById("game").innerHTML = html;
@@ -384,6 +420,48 @@ function syncVisualPositions(room) {
         }, 115);
     }
 }
+
+/* --- TILE CENTER ICONS & COUNTRY FLAGS --- */
+function getTileCenterIcon(tile) {
+    // 1. Corners
+    if (tile.id === 0) return `<div class="tile-emblem">🏁</div>`;
+    if (tile.id === 10) return `<div class="tile-emblem">⛓️</div>`;
+    if (tile.id === 20) return `<div class="tile-emblem">🏖️</div>`;
+    if (tile.id === 30) return `<div class="tile-emblem">🚓</div>`;
+
+    // 2. Special & Utility / Transport Tiles
+    if (tile.type === "bonus") return `<div class="tile-emblem">🎁</div>`;
+    if (tile.type === "tax") return `<div class="tile-emblem">💸</div>`;
+    if (tile.name === "Airport") return `<div class="tile-emblem">✈️</div>`;
+    if (tile.name === "Seaport") return `<div class="tile-emblem">🚢</div>`;
+    if (tile.name === "Metro Hub") return `<div class="tile-emblem">🚆</div>`;
+    if (tile.name === "International Terminal") return `<div class="tile-emblem">🛫</div>`;
+    if (tile.name === "Power Grid") return `<div class="tile-emblem">⚡</div>`;
+    if (tile.name === "Water Supply") return `<div class="tile-emblem">💧</div>`;
+    if (tile.name === "Internet Backbone") return `<div class="tile-emblem">🌐</div>`;
+
+    // 3. City -> ISO Country Code Map (renders crisp SVG flags on Windows/Mac/Mobile)
+    const cityCountry = {
+        "Dhaka": "bd", "Rangpur": "bd",
+        "Bangkok": "th", "Pattaya": "th", "Phuket": "th",
+        "Tokyo": "jp", "Osaka": "jp", "Kyoto": "jp",
+        "Seoul": "kr", "Busan": "kr", "Incheon": "kr",
+        "London": "gb", "Manchester": "gb", "Liverpool": "gb",
+        "Paris": "fr", "Lyon": "fr", "Marseille": "fr",
+        "New York": "us", "Chicago": "us", "Boston": "us",
+        "Singapore": "sg",
+        "Dubai": "ae",
+        "Hong Kong": "hk"
+    };
+
+    const code = cityCountry[tile.name];
+    if (code) {
+        return `<img class="tile-flag" src="https://flagcdn.com/w80/${code}.png" alt="${tile.name}" loading="lazy" />`;
+    }
+
+    return "";
+}
+
 function renderBoard(room) {
     const players = room.players || [];
     const boardData = room.board || boardTiles;
@@ -395,7 +473,7 @@ function renderBoard(room) {
     const currentPlayer = players[room.currentTurn];
     const isMyTurn = currentPlayer && currentPlayer.id === socket.id;
 
-   const isEliminated = (room.eliminated || []).some(p => p.id === socket.id);
+    const isEliminated = (room.eliminated || []).some(p => p.id === socket.id);
 
     let actionButtons = "";
     if (room.winner) {
@@ -449,11 +527,16 @@ function renderBoard(room) {
         }
 
         if (room.players.length > 1) {
-            actionButtons += `<button onclick="openTradeModal()">🤝 Propose Trade</button>`;
+            if (room.pendingTrade) {
+                actionButtons += `<button disabled style="opacity:0.55; cursor:not-allowed;" title="Wait for the current trade to finish">⏳ Trade in Progress...</button>`;
+            } else if (!room.pendingAuction) {
+                actionButtons += `<button onclick="openTradeModal()">🤝 Propose Trade</button>`;
+            }
         }
     } else if (currentPlayer) {
         actionButtons = `<p>Waiting for <strong>${currentPlayer.name}</strong>...</p>`;
     }
+
     const centerHtml = (currentPlayer || room.winner) ? `
         <div class="center-arena">
             <div class="center-top">
@@ -495,7 +578,8 @@ function renderBoard(room) {
             </div>
         </div>
     ` : "";
-      const layout = [
+
+    const layout = [
         20,21,22,23,24,25,26,27,28,29,30,
         19,null,null,null,null,null,null,null,null,null,31,
         18,null,null,null,null,null,null,null,null,null,32,
@@ -521,7 +605,7 @@ function renderBoard(room) {
             return;
         }
 
-const tile = boardData[index];
+        const tile = boardData[index];
         const playersHere = players.filter(p => (visualPositions[p.id] ?? p.position) === tile.id);
         const owner = tile.owner ? players.find(p => p.id === tile.owner) : null;
         const isCorner = [0, 10, 20, 30].includes(tile.id);
@@ -537,6 +621,7 @@ const tile = boardData[index];
             </div>
 
             <div class="tile-body">
+                ${getTileCenterIcon(tile)}
                 ${tile.color && tile.color !== "rail" && tile.color !== "utility" && tile.houses > 0 ? `
                     <div class="houses-line">${formatBuildings(tile.houses)}</div>
                 ` : ""}
@@ -557,7 +642,11 @@ const tile = boardData[index];
 
             <div class="tile-footer">
                 ${owner ? `<div class="owner-tag" style="background:${owner.color};">👑 ${owner.name}</div>` : ""}
-                <div class="rent-line">${getDisplayRent(boardData, tile, players)}</div>
+                ${tile.id === 20 && (room.vacationJackpot || 0) > 0 ? `
+                    <div class="rent-line" style="color:#15803d; font-weight:800;">💰 $${room.vacationJackpot}</div>
+                ` : `
+                    <div class="rent-line">${getDisplayRent(boardData, tile, players)}</div>
+                `}
             </div>
         </div>
         `;

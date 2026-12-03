@@ -1097,3 +1097,38 @@ button:disabled {
     min-width: 0 !important;
     min-height: 0 !important;
 }
+
+/* === TILE CENTER FLAGS & ICONS === */
+.tile-body {
+    position: relative !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+}
+
+.tile-flag {
+    width: clamp(22px, 2.3vw, 34px);
+    height: auto;
+    border-radius: 3px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(15, 23, 42, 0.15);
+    opacity: 0.92;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+}
+
+.tile-emblem {
+    font-size: clamp(16px, 1.85vw, 26px);
+    line-height: 1;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.22));
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+}
+
+.tile-body:has(.tokens-row) .tile-flag,
+.tile-body:has(.tokens-row) .tile-emblem {
+    opacity: 0.25;
+}
